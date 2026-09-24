@@ -8,6 +8,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 add_executable(server
     src/main.c
     src/server.c
+        src/Hash.h
 )
 
 target_include_directories(server PRIVATE src)

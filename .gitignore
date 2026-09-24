@@ -7,9 +7,7 @@
 *.dSYM/
 
 # Personlige CLion-indstillinger
-.idea/workspace.xml
-.idea/shelf/
-.idea/httpRequests/
+.idea/
 CMakeUserPresets.json
 
 
