@@ -1,0 +1,15 @@
+# Genererede programmer og byggefiler
+/server
+/build/
+/cmake-build-*/
+*.o
+*.d
+*.dSYM/
+
+# Personlige CLion-indstillinger
+.idea/
+CMakeUserPresets.json
+
+
+# macOS
+.DS_Store
