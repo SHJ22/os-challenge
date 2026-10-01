@@ -9,6 +9,7 @@ add_executable(server
     src/main.c
     src/server.c
         src/Hash.h
+        src/solver.c
 )
 
 target_include_directories(server PRIVATE src)
