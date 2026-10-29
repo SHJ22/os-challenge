@@ -1,83 +1,78 @@
-# Enkel echo-server
+# OS Challenge Server
 
-En lille TCP-server skrevet i C. Klienten sender tekst, og serveren sender
-præcis de samme bytes tilbage. Der er ingen hashing eller kryptering.
+Serveren behandler OS-challengens binære TCP-protokol. Hver forbindelse indeholder
+én SHA-256-forespørgsel: 32 hashbytes, et 64-bit starttal, et 64-bit sluttal og
+et prioritetsniveau. Serveren leder i intervallet `[start, end)` og sender det
+fundne tal tilbage som 8 bytes. Talfelterne i netværkspakken er big-endian;
+inputtet til SHA-256 er tallet kodet som 8 little-endian bytes.
 
-## Kør i VM fra CLion
+## Kør lokalt
 
-Åbn denne delte projektmappe i CLion. Server-VM'en skal være startet.
-Åbn to terminalfaner i projektmappen på din Mac.
+Byg og start serveren i én terminal:
 
-Server, i den første terminal:
+```sh
+make
+./server 5003
+```
+
+Send en lokal testforespørgsel fra en anden terminal:
+
+```sh
+sh run-client.sh 5003
+```
+
+Klienten sender SHA-256-hashen for tallet `1` med søgeintervallet `[1, 2)`.
+Serveren skal svare `1`.
+
+## Kør i kursus-VM'erne
+
+Start serveren i server-VM'en:
 
 ```sh
 sh run-vm.sh server
 ```
 
-Klient, i den anden terminal:
+Kør derefter kursusklienten i klient-VM'en i en anden terminal:
 
 ```sh
 sh run-vm.sh client
 ```
 
-Begge kommandoer forbinder til den samme Linux-VM. Den første bygger programmet
-med GCC inde i VM'en og starter det. Den anden starter tekstklienten derinde.
-Skriv en besked og tryk Enter. Stop programmerne med Ctrl+C.
+Scriptene forventer, at `arm64`-mappen ligger ved siden af dette repository i
+`os-challenge-common`, og at Vagrant-maskinerne hedder `server` og `client`.
 
-CLions almindelige Run-knap bruger den lokale Mac-opsætning. Brug kommandoerne
-ovenfor, når programmet skal køre i VM'en.
+## Kodefiler
 
-## Kør på din Mac
+- `src/main.c` validerer portargumentet.
+- `src/server.c` modtager hele forespørgselspakker, køer opgaver efter prioritet
+  og sender svarene tilbage.
+- `src/solver.c` søger efter tallet i det angivne interval.
+- `src/Hash.c` bruger den medfølgende SHA-256-implementering.
+- `src/messages.h` indeholder størrelser og bytepositioner for protokollen.
+- `provided/` indeholder den medfølgende SHA-256-header.
+- `tests/` indeholder kontrakt-, solver-, CLI- og integrationstests.
+- `Makefile` og `CMakeLists.txt` bygger serveren.
 
-Åbn to terminalfaner i denne projektmappe, eksempelvis i CLions Terminal.
+## Brancher
 
-I den første:
+- `main` er repositoryets standardbranch.
+- `Fred` er arbejdsbranchen for den serverversion, som denne README og
+  testpakken beskriver.
+- `seb-kode` indeholder tidligere arbejde med request-modtagelse og solver.
+
+Opgaven forventer, at afleveringsløsningen findes på standardbranchen. Den
+testede version ligger aktuelt i arbejdsgrenen på `Fred` og skal derfor
+overføres til `main` før aflevering.
+
+## Kør tests
 
 ```sh
 make
-./server
+python3 -m unittest discover -s tests -v
 ```
 
-I den anden:
-
-```sh
-sh run-client.sh
-```
-
-Skriv eksempelvis `Hej server` og tryk Enter. Beskeden vises igen, fordi serveren
-sender den tilbage. Klienten bruger programmet `nc`, som følger med macOS.
-På Linux kræver klienten, at netcat er installeret.
-
-Stop med **Ctrl+C** i hver terminal. Serveren behandler én klient ad gangen;
-afslut den første klient, før den næste skal betjenes.
-
-## Filer
-
-- `src/main.c` starter serveren på port 5003.
-- `src/server.c` åbner forbindelsen, modtager bytes og sender dem tilbage.
-- `src/server.h` deklarerer funktionen, som starter serveren.
-- `run-client.sh` starter tekstklienten.
-- `CMakeLists.txt` er byggeopsætningen til CLion.
-- `Makefile` er byggeopsætningen til terminalen.
-
-De tidligere oprettede `solver`-filer og udleverede filer i `provided/` er gemt
-til senere arbejde. De indgår ikke i echo-serveren.
-
-## CLion
-
-Åbn projektmappen som et **CMake project**, og vælg målet **server**, når CMake
-er indlæst. Programmet kræver ingen argumenter. Klienten køres i en terminal.
-
-Serveren lytter på `127.0.0.1:5003`, så klient og server kører på samme computer.
-Dette er en selvstændig kommunikationsøvelse. OS-challenges udleverede klient
-bruger et andet beskedformat og skal ikke bruges til denne echo-test.
-
-## GitLab
-
-Projektet er koblet til https://gitlab.gbar.dtu.dk/s255905/os-challenge.
-Del kildefiler, byggeopsætning, scripts og README. `.gitignore` holder
-byggefiler og personlige CLion-indstillinger ude af Git.
-
-For at bruge VM-scriptet skal repositoryet hedde `OS-challenge` lokalt og
-ligge direkte i den udleverede `os-challenge-common`-mappe ved siden af `arm64`.
-VM-opsætningen følger med kursusmaterialet og er ikke en del af dette repository.
+Testene kontrollerer pakkernes størrelser og feltoffsets, SHA-256-søgningens
+byteorden og intervalgrænser samt portargumentet. Integrationstestene afprøver
+TCP-protokollen, fragmenterede pakker, samtidige klienter og gentagne
+forbindelser. De bliver markeret som sprunget, hvis miljøet forbyder TCP-bind;
+de øvrige tests kører stadig.

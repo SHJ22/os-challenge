@@ -1,62 +1,16 @@
-//
-// Created by Sebastian Hee Jensen on 17/09/2026.
-//
-
 #ifndef OS_CHALLENGE_HASH_H
 #define OS_CHALLENGE_HASH_H
 
-// Source - https://stackoverflow.com/a/32785660
-// Posted by Gillsoft AB, modified by community. See post 'Timeline' for change history
-// Retrieved 2026-09-17, License - CC BY-SA 3.0
+#include <stddef.h>
+#include <stdint.h>
 
-using System;
-using System.Security.Cryptography;
-using System.Text;
+#ifndef SHA256_DIGEST_LENGTH
+#define SHA256_DIGEST_LENGTH 32
+#endif
 
-public string ComputeHash(string plainText, byte[] salt = null)
-{
-    int minSaltLength = 4;
-    int maxSaltLength = 16;
+/* Beregn SHA-256 af et vilkårligt bytefelt. */
+int sha256_digest(const uint8_t *data,
+                  size_t length,
+                  uint8_t digest[SHA256_DIGEST_LENGTH]);
 
-    byte[] saltBytes = null;
-
-    if (salt != null)
-    {
-        saltBytes = salt;
-    }
-    else
-    {
-        Random r = new Random();
-        int len = r.Next(minSaltLength, maxSaltLength);
-        saltBytes = new byte[len];
-
-        using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider())
-        {
-            rng.GetNonZeroBytes(saltBytes);
-        }
-    }
-    byte[] plainData = ASCIIEncoding.UTF8.GetBytes(plainText);
-    int plainLength = plainData.Length;
-    int saltLength = saltBytes.Length;
-    byte[] plainDataAndSalt = new byte[plainLength + saltLength];
-    Array.Copy(plainData, 0, plainDataAndSalt, 0, plainLength);
-    Array.Copy(saltBytes, 0, plainDataAndSalt, plainLength, saltLength);
-
-    byte[] hashValue = null;
-
-    using (SHA256Managed sha2 = new SHA256Managed())
-    {
-        hashValue = sha2.ComputeHash(plainDataAndSalt);
-    }
-
-    int hashLength = hashValue.Length;
-    byte[] result = new byte[hashLength + saltLength];
-    Array.Copy(hashValue, 0, result, 0, hashLength);
-    Array.Copy(saltBytes, 0, result, hashLength, saltLength);
-
-    return ASCIIEncoding.UTF8.GetString(result);
-}
-
-
-#endif //OS_CHALLENGE_HASH_H
-
+#endif

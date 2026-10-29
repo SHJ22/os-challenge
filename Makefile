@@ -4,7 +4,7 @@ CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -O2
 CFLAGS += -pthread
 LDLIBS += -pthread
 
-SOURCES = src/main.c src/server.c
+SOURCES = src/main.c src/server.c src/Hash.c src/solver.c
 OBJECTS = $(SOURCES:src/%.c=build/%.o)
 DEPS = $(OBJECTS:.o=.d)
 
