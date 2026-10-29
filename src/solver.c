@@ -14,7 +14,7 @@
   #define htole64(x) OSSwapHostToLittleInt64(x)
 #endif
 
-int solver_find(const uint8_t hash[SOLVER_HASH_LEN], unit64_t start, unit64_t end, unit64_t *out_answer)
+int solver_find(const uint8_t hash[SOLVER_HASH_LEN], uint64_t start, uint64_t end, uint64_t *out_answer)
 {
 for (uint64_t n = start; n < end; n++) {
         /* Input til SHA-256 er n som 8 little-endian bytes. */
