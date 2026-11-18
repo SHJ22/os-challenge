@@ -1,7 +1,7 @@
 //
 // Created by Sebastian Hee Jensen on 17/09/2026.
 //
-#include "cache.h"
+#include "Hash.h"
 
 #include <pthread.h>
 #include <stdlib.h>
