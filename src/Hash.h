@@ -2,60 +2,26 @@
 // Created by Sebastian Hee Jensen on 17/09/2026.
 //
 
-#ifndef OS_CHALLENGE_HASH_H
-#define OS_CHALLENGE_HASH_H
+#ifndef OS_CHALLENGE_CACHE_H
+#define OS_CHALLENGE_CACHE_H
 
-// Source - https://stackoverflow.com/a/32785660
-// Posted by Gillsoft AB, modified by community. See post 'Timeline' for change history
-// Retrieved 2026-09-17, License - CC BY-SA 3.0
+#include <stdint.h>
 
-using System;
-using System.Security.Cryptography;
-using System.Text;
+#define CACHE_HASH_LEN 32
 
-public string ComputeHash(string plainText, byte[] salt = null)
-{
-    int minSaltLength = 4;
-    int maxSaltLength = 16;
+/* Svar-cache: husker hvilke tal serveren selv har fundet for en given hash.
+ * Den indeholder kun resultater, som serveren har beregnet undervejs (ingen
+ * forudberegnet tabel). Alle funktioner er trådsikre. */
 
-    byte[] saltBytes = null;
+void cache_init(void);
 
-    if (salt != null)
-    {
-        saltBytes = salt;
-    }
-    else
-    {
-        Random r = new Random();
-        int len = r.Next(minSaltLength, maxSaltLength);
-        saltBytes = new byte[len];
+/* Returnerer 1 og skriver svaret til *answer, hvis hashen er kendt. */
+int cache_lookup(const uint8_t hash[CACHE_HASH_LEN], uint64_t *answer);
 
-        using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider())
-        {
-            rng.GetNonZeroBytes(saltBytes);
-        }
-    }
-    byte[] plainData = ASCIIEncoding.UTF8.GetBytes(plainText);
-    int plainLength = plainData.Length;
-    int saltLength = saltBytes.Length;
-    byte[] plainDataAndSalt = new byte[plainLength + saltLength];
-    Array.Copy(plainData, 0, plainDataAndSalt, 0, plainLength);
-    Array.Copy(saltBytes, 0, plainDataAndSalt, plainLength, saltLength);
+/* Gemmer et fundet svar. Ignoreres stille, hvis cachen er fuld. */
+void cache_insert(const uint8_t hash[CACHE_HASH_LEN], uint64_t answer);
 
-    byte[] hashValue = null;
-
-    using (SHA256Managed sha2 = new SHA256Managed())
-    {
-        hashValue = sha2.ComputeHash(plainDataAndSalt);
-    }
-
-    int hashLength = hashValue.Length;
-    byte[] result = new byte[hashLength + saltLength];
-    Array.Copy(hashValue, 0, result, 0, hashLength);
-    Array.Copy(saltBytes, 0, result, hashLength, saltLength);
-
-    return ASCIIEncoding.UTF8.GetString(result);
-}
+#endif
 
 
 #endif //OS_CHALLENGE_HASH_H
