@@ -1,4 +1,4 @@
-#include "Hash.h"
+#include "cache.h"
 
 #include <pthread.h>
 #include <stdlib.h>
