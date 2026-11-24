@@ -8,8 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
+#include "cache.h"
 #include "messages.h"
 #include "solver.h"
 
@@ -17,14 +19,38 @@
 #define IO_THREADS 8
 #define NUM_PRIORITIES 16
 
+/* Antal kandidater pr. tur, før et uafsluttet job lægges tilbage i køen, så
+ * et nyere job med højere prioritet kan komme først. Meget stor værdi = slå fra. */
+#ifndef CHUNK_SIZE
+#define CHUNK_SIZE 50000
+#endif
+
+/* Aldring: hvert AGING_MS millisekunders ventetid hæver et jobs effektive
+ * prioritet med ét niveau, så prioritet-1-jobs ikke sulter. 0 = slå fra. */
+#ifndef AGING_MS
+#define AGING_MS 200
+#endif
+/* Divisor må aldrig være 0, også når aldring er slået fra. */
+#define AGING_DIV ((AGING_MS) > 0 ? (AGING_MS) : 1)
+
 /* Prioritetskø: 16 niveauer, FIFO inden for hvert niveau */
 typedef struct job {
     int fd;
     uint8_t hash[SOLVER_HASH_LEN];
-    uint64_t start;
+    uint64_t start;  /* oprindeligt interval [start, end) */
+    uint64_t cursor; /* næste kandidat, der skal prøves */
     uint64_t end;
+    uint8_t priority;
+    uint64_t enqueued_ms; /* tidspunkt for første indsættelse (bruges til aldring) */
     struct job *next;
 } job_t;
+
+static uint64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
 
 typedef struct {
     job_t *head[NUM_PRIORITIES];
@@ -37,20 +63,10 @@ typedef struct {
 static job_queue_t g_queue;
 static int g_listenfd;
 
-static int queue_init(job_queue_t *q) {
+static void queue_init(job_queue_t *q) {
     memset(q, 0, sizeof(*q));
-
-    int rc = pthread_mutex_init(&q->lock, NULL);
-    if (rc != 0) {
-        return rc;
-    }
-
-    rc = pthread_cond_init(&q->not_empty, NULL);
-    if (rc != 0) {
-        pthread_mutex_destroy(&q->lock);
-    }
-
-    return rc;
+    pthread_mutex_init(&q->lock, NULL);
+    pthread_cond_init(&q->not_empty, NULL);
 }
 
 /* p er mellem 1 og 16 på ledningen; vi mapper til 0..15 */
@@ -61,57 +77,50 @@ static int level_index(uint8_t p) {
     return level;
 }
 
-static void queue_push(job_queue_t *q, job_t *j, uint8_t priority) {
-    int level = level_index(priority);
-    j->next = NULL;
+/* front = 0: bagest i niveauet (nyt job). front = 1: forrest (job på pause). */
+static void queue_insert(job_queue_t *q, job_t *j, int front) {
+    int level = level_index(j->priority);
     pthread_mutex_lock(&q->lock);
-    if (q->tail[level]) {
+    if (!q->head[level]) {
+        j->next = NULL;
+        q->head[level] = q->tail[level] = j;
+    } else if (front) {
+        j->next = q->head[level];
+        q->head[level] = j;
+    } else {
+        j->next = NULL;
         q->tail[level]->next = j;
         q->tail[level] = j;
-    } else {
-        q->head[level] = q->tail[level] = j;
     }
     q->pending++;
     pthread_cond_signal(&q->not_empty);
     pthread_mutex_unlock(&q->lock);
 }
 
-/* Højeste prioritet først, FIFO inden for samme niveau */
+/* Vælger niveauet med højeste effektive prioritet. Uden aldring er det det
+ * højeste ikke-tomme niveau; med aldring lægges ventetiden fra niveauets
+ * ældste job til. Ved lighed vinder det højeste niveau. */
 static job_t *queue_pop(job_queue_t *q) {
     pthread_mutex_lock(&q->lock);
     while (q->pending == 0) {
         pthread_cond_wait(&q->not_empty, &q->lock);
     }
-    job_t *job = NULL;
-    for (int level = NUM_PRIORITIES - 1; level >= 0; level--) {
-        if (q->head[level]) {
-            job = q->head[level];
-            q->head[level] = job->next;
-            if (!q->head[level]) q->tail[level] = NULL;
-            break;
-        }
+    int best = -1;
+    uint64_t best_eff = 0;
+    uint64_t now = AGING_MS ? now_ms() : 0;
+    for (int level = 0; level < NUM_PRIORITIES; level++) {
+        job_t *h = q->head[level];
+        if (!h) continue;
+        uint64_t eff = (uint64_t)level;
+        if (AGING_MS && now > h->enqueued_ms) eff += (now - h->enqueued_ms) / AGING_DIV;
+        if (best < 0 || eff >= best_eff) { best = level; best_eff = eff; }
     }
+    job_t *job = q->head[best];
+    q->head[best] = job->next;
+    if (!q->head[best]) q->tail[best] = NULL;
     q->pending--;
     pthread_mutex_unlock(&q->lock);
     return job;
-}
-
-/* Protokollfelterne er big-endian; hash-inputtet håndteres separat som little-endian. */
-static uint64_t read_u64_be(const uint8_t bytes[8])
-{
-    uint64_t value = 0;
-    for (size_t i = 0; i < 8; i++) {
-        value = (value << 8) | bytes[i];
-    }
-    return value;
-}
-
-static void write_u64_be(uint8_t bytes[8], uint64_t value)
-{
-    for (size_t i = 8; i > 0; i--) {
-        bytes[i - 1] = (uint8_t)(value & UINT64_C(0xff));
-        value >>= 8;
-    }
 }
 
 /* Hjælpefunktioner: læs/skriv præcis len bytes */
@@ -139,10 +148,19 @@ static int write_full(int fd, const void *buf, size_t len)
             if (errno == EINTR) continue;
             return -1;
         }
-        if (n == 0) return -1;
         sent += (size_t)n;
     }
     return 0;
+}
+
+/* Skriver det 8 bytes lange svar og lukker forbindelsen. */
+static void send_answer_and_close(int fd, uint64_t answer)
+{
+    uint64_t answer_be = htobe64(answer);
+    uint8_t resp[PACKET_RESPONSE_SIZE];
+    memcpy(resp + PACKET_RESPONSE_ANSWER_OFFSET, &answer_be, 8);
+    write_full(fd, resp, PACKET_RESPONSE_SIZE);
+    close(fd);
 }
 
 /* IO-tråd: accept, læs de 49 bytes, læg job i køen */
@@ -169,17 +187,33 @@ static void *io_worker(void *arg)
 
         memcpy(job->hash, buf + PACKET_REQUEST_HASH_OFFSET, SOLVER_HASH_LEN);
 
-        job->start = read_u64_be(buf + PACKET_REQUEST_START_OFFSET);
-        job->end = read_u64_be(buf + PACKET_REQUEST_END_OFFSET);
+        uint64_t start_be, end_be;
+        memcpy(&start_be, buf + PACKET_REQUEST_START_OFFSET, 8);
+        memcpy(&end_be, buf + PACKET_REQUEST_END_OFFSET, 8);
+        job->start = be64toh(start_be);
+        job->cursor = job->start;
+        job->end = be64toh(end_be);
         job->fd = fd;
 
-        uint8_t priority = buf[PACKET_REQUEST_PRIO_OFFSET];
-        queue_push(&g_queue, job, priority);
+        /* Hurtig vej: er hashen allerede løst, og ligger svaret i det ønskede
+         * interval, svarer vi med det samme uden at lægge jobbet i køen. */
+        uint64_t cached;
+        if (cache_lookup(job->hash, &cached) && cached >= job->start && cached < job->end) {
+            send_answer_and_close(fd, cached);
+            free(job);
+            continue;
+        }
+
+        job->priority = buf[PACKET_REQUEST_PRIO_OFFSET];
+        job->enqueued_ms = now_ms();
+        queue_insert(&g_queue, job, 0);
     }
     return NULL;
 }
 
-/* Beregningstråd: tag job, find svaret, send det, luk forbindelsen */
+/* Beregningstråd: løs jobbet i bidder. Efter hver bid lægges et uafsluttet job
+ * tilbage forrest i sit niveau, så et job med højere prioritet, der er
+ * ankommet i mellemtiden, kommer først. */
 static void *compute_worker(void *arg)
 {
     (void)arg;
@@ -187,18 +221,27 @@ static void *compute_worker(void *arg)
         job_t *job = queue_pop(&g_queue);
 
         uint64_t answer = 0;
-        if (!solver_find(job->hash, job->start, job->end, &answer)) {
-            /* Protokollen har intet felt til fejlstatus; luk i stedet for at sende et falsk svar. */
-            close(job->fd);
-            free(job);
+        int found = 0;
+
+        /* Et identisk job kan være blevet løst, mens dette ventede i køen. */
+        if (cache_lookup(job->hash, &answer) && answer >= job->start && answer < job->end) {
+            found = 1;
+        } else if (job->cursor < job->end) {
+            uint64_t chunk_end = job->end;
+            if (job->end - job->cursor > CHUNK_SIZE)
+                chunk_end = job->cursor + CHUNK_SIZE;
+            found = solver_find(job->hash, job->cursor, chunk_end, &answer);
+            job->cursor = chunk_end;
+            if (found) cache_insert(job->hash, answer);
+        }
+
+        if (!found && job->cursor < job->end) {
+            queue_insert(&g_queue, job, 1); /* ikke færdig: tilbage i køen */
             continue;
         }
 
-        uint8_t resp[PACKET_RESPONSE_SIZE];
-        write_u64_be(resp + PACKET_RESPONSE_ANSWER_OFFSET, answer);
-
-        write_full(job->fd, resp, PACKET_RESPONSE_SIZE);
-        close(job->fd);
+        if (!found) answer = 0; /* hele intervallet prøvet uden match */
+        send_answer_and_close(job->fd, answer);
         free(job);
     }
     return NULL;
@@ -216,69 +259,39 @@ int server_run(uint16_t port)
     }
 
     int reuse = 1;
-    if (setsockopt(g_listenfd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0) {
-        perror("setsockopt");
-        close(g_listenfd);
-        return 1;
-    }
+    setsockopt(g_listenfd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 
     struct sockaddr_in address = {0};
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
     address.sin_addr.s_addr = htonl(INADDR_ANY); /* alle IP-adresser, jf. opgaven */
 
-    if (bind(g_listenfd, (struct sockaddr *)&address, sizeof(address)) < 0) {
-        perror("bind");
+    if (bind(g_listenfd, (struct sockaddr *)&address, sizeof(address)) < 0 ||
+        listen(g_listenfd, LISTED_BACKLOG) < 0) {
+        perror("bind/listen");
         close(g_listenfd);
         return 1;
     }
 
-    if (listen(g_listenfd, LISTED_BACKLOG) < 0) {
-        perror("listen");
-        close(g_listenfd);
-        return 1;
-    }
+    queue_init(&g_queue);
+    cache_init();
 
-    int rc = queue_init(&g_queue);
-    if (rc != 0) {
-        fprintf(stderr, "queue initialization failed: %s\n", strerror(rc));
-        close(g_listenfd);
-        return 1;
+    pthread_t io_tids[IO_THREADS];
+    for (int i = 0; i < IO_THREADS; i++) {
+        pthread_create(&io_tids[i], NULL, io_worker, NULL);
     }
 
     long n_compute = sysconf(_SC_NPROCESSORS_ONLN);
     if (n_compute < 1) n_compute = 1;
 
-    pthread_t *compute_tids = malloc(sizeof(*compute_tids) * (size_t)n_compute);
+    pthread_t *compute_tids = malloc(sizeof(pthread_t) * (size_t)n_compute);
     if (!compute_tids) {
         perror("malloc");
-        close(g_listenfd);
         return 1;
     }
-
     for (long i = 0; i < n_compute; i++) {
-        rc = pthread_create(&compute_tids[i], NULL, compute_worker, NULL);
-        if (rc != 0) {
-            fprintf(stderr, "pthread_create compute worker: %s\n", strerror(rc));
-            close(g_listenfd);
-            free(compute_tids);
-            return 1;
-        }
+        pthread_create(&compute_tids[i], NULL, compute_worker, NULL);
     }
-
-    pthread_t io_tids[IO_THREADS];
-    for (int i = 0; i < IO_THREADS; i++) {
-        rc = pthread_create(&io_tids[i], NULL, io_worker, NULL);
-        if (rc != 0) {
-            fprintf(stderr, "pthread_create I/O worker: %s\n", strerror(rc));
-            close(g_listenfd);
-            free(compute_tids);
-            return 1;
-        }
-    }
-
-    printf("OS challenge server listening on port %u\n", (unsigned)port);
-    fflush(stdout);
 
     for (int i = 0; i < IO_THREADS; i++) pthread_join(io_tids[i], NULL);
     for (long i = 0; i < n_compute; i++) pthread_join(compute_tids[i], NULL);
