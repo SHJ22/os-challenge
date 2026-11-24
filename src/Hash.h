@@ -1,16 +1,18 @@
-#ifndef OS_CHALLENGE_HASH_H
-#define OS_CHALLENGE_HASH_H
+#ifndef OS_CHALLENGE_CACHE_H
+#define OS_CHALLENGE_CACHE_H
 
-#include <stddef.h>
 #include <stdint.h>
 
-#ifndef SHA256_DIGEST_LENGTH
-#define SHA256_DIGEST_LENGTH 32
-#endif
+#define CACHE_HASH_LEN 32
 
-/* Beregn SHA-256 af et vilkårligt bytefelt. */
-int sha256_digest(const uint8_t *data,
-                  size_t length,
-                  uint8_t digest[SHA256_DIGEST_LENGTH]);
+/* Svar-cache: husker hvilke tal serveren selv har fundet for en given hash.*/
+
+void cache_init(void);
+
+/* Returnerer 1 og skriver svaret til *answer, hvis hashen er kendt. */
+int cache_lookup(const uint8_t hash[CACHE_HASH_LEN], uint64_t *answer);
+
+/* Gemmer et fundet svar. Ignoreres stille, hvis cachen er fuld. */
+void cache_insert(const uint8_t hash[CACHE_HASH_LEN], uint64_t answer);
 
 #endif
