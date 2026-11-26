@@ -2,17 +2,15 @@
 #ifndef MESSAGES_H
 #define MESSAGES_H
 
-#if defined(__linux__)
-  #include <endian.h>
-#elif defined(__APPLE__)
-  #include <libkern/OSByteOrder.h>
-  #define htobe64(x) OSSwapHostToBigInt64(x)
-  #define htole64(x) OSSwapHostToLittleInt64(x)
-  #define be64toh(x) OSSwapBigToHostInt64(x)
-  #define le64toh(x) OSSwapLittleToHostInt64(x)
-#endif
+#include "Hash.h"
 
-#define SHA256_DIGEST_LENGTH 32
+#if defined(__linux__)
+#include <endian.h>
+#elif defined(__APPLE__)
+#include <libkern/OSByteOrder.h>
+#define htobe64(x) OSSwapHostToBigInt64(x)
+#define be64toh(x) OSSwapBigToHostInt64(x)
+#endif
 
 #define PACKET_REQUEST_SIZE           (SHA256_DIGEST_LENGTH + 8 + 8 + 1)
 #define PACKET_REQUEST_HASH_OFFSET    0
