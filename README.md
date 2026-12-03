@@ -1,83 +1,174 @@
-# Enkel echo-server
+# OS Challenge Server
 
-En lille TCP-server skrevet i C. Klienten sender tekst, og serveren sender
-præcis de samme bytes tilbage. Der er ingen hashing eller kryptering.
+A C11 TCP server for the OS challenge. It searches an integer interval for a
+value whose SHA-256 digest matches a request, using the course-provided
+`lonesha256` implementation.
 
-## Kør i VM fra CLion
+## Protocol and design
 
-Åbn denne delte projektmappe i CLion. Server-VM'en skal være startet.
-Åbn to terminalfaner i projektmappen på din Mac.
+Each TCP connection carries one 49-byte request and receives one 8-byte
+response before the connection is closed.
 
-Server, i den første terminal:
+| Request bytes | Field |
+| --- | --- |
+| 0–31 | SHA-256 digest |
+| 32–39 | Start, unsigned 64-bit big-endian |
+| 40–47 | End, unsigned 64-bit big-endian |
+| 48 | Priority, 1–16 (16 is highest) |
+
+The search interval is `[start, end)`. Candidates are hashed as unsigned
+64-bit little-endian values. The response is the matching value encoded as an
+unsigned 64-bit big-endian integer. The implementation returns zero if no
+match is found; zero can also be a valid matching value.
+
+The server listens on all IPv4 interfaces. The current implementation uses:
+
+- 64 I/O threads to accept connections and read requests.
+- One compute worker per online CPU.
+- A queue with 16 priority levels.
+- Chunks of 50,000 candidates so scheduling can be reconsidered during long searches.
+- Aging of one effective priority level per 200 ms since a job was first queued.
+- A thread-safe cache containing up to 200,000 results found during the current
+  server process. Cached answers are checked against the requested interval.
+- A five-second deadline for receiving a complete request.
+
+## Build and run
+
+The local build requires a C11 compiler, Make, and POSIX threads. The Python
+tests and local smoke-test client require Python 3.
+
+From the repository root:
+
+```sh
+make
+./server 5003
+```
+
+The Makefile builds `./server` with `-O2` by default. The server requires
+exactly one argument: a port number between 1 and 65535. Stop it with Ctrl+C.
+
+In another terminal, send a local smoke-test request:
+
+```sh
+sh run-client.sh 5003
+```
+
+This searches `[1, 2)` for the digest of `1` and expects the answer `1`.
+This script is a small Python client; the official course client is supplied
+separately in
+[os-challenge-common](https://github.com/dtu-ese/os-challenge-common).
+
+For CLion or another CMake workflow:
+
+```sh
+cmake -S . -B cmake-build-release -DCMAKE_BUILD_TYPE=Release
+cmake --build cmake-build-release
+./cmake-build-release/server 5003
+```
+
+In CLion, select the `server` target and set its program arguments to `5003`.
+
+## Course VMs
+
+Set the path to the course files in each terminal:
+
+```sh
+export OS_CHALLENGE_COMMON="/path/to/os-challenge-common"
+```
+
+The course Vagrant VMs named `server` and `client` must already be running.
+The helper selects the `arm64` or `x86_64` Vagrant directory based on the
+host architecture. If the variable is omitted, the parent directory of this
+repository is used as the course directory.
+
+Start the server in one terminal:
 
 ```sh
 sh run-vm.sh server
 ```
 
-Klient, i den anden terminal:
+The helper transfers the current project files to a temporary directory in
+the server VM, builds them there, and starts the server on port 5003.
+
+Run one of the course client configurations in another terminal:
 
 ```sh
 sh run-vm.sh client
+sh run-vm.sh client-milestone
+sh run-vm.sh client-final
 ```
 
-Begge kommandoer forbinder til den samme Linux-VM. Den første bygger programmet
-med GCC inde i VM'en og starter det. Den anden starter tekstklienten derinde.
-Skriv en besked og tryk Enter. Stop programmerne med Ctrl+C.
+Each command runs the corresponding course script in the client VM.
 
-CLions almindelige Run-knap bruger den lokale Mac-opsætning. Brug kommandoerne
-ovenfor, når programmet skal køre i VM'en.
+## Tests
 
-## Kør på din Mac
-
-Åbn to terminalfaner i denne projektmappe, eksempelvis i CLions Terminal.
-
-I den første:
+Run the unit and integration suite from the repository root:
 
 ```sh
 make
-./server
+python3 -m unittest discover -s tests -v
 ```
 
-I den anden:
+The tests cover protocol sizes and byte order, interval boundaries, hashing,
+cache behavior, priority scheduling, startup failures, fragmented requests,
+concurrent clients, and repeated connections. Some checks use a stream adapter
+to exercise the C workers without opening TCP listening ports. TCP checks may
+be skipped if the environment forbids socket binding; inspect the test output.
+
+For the supplied cache test, start a fresh server in one terminal, then run:
 
 ```sh
-sh run-client.sh
+python3 tests/manual/test_cache.py 5003
 ```
 
-Skriv eksempelvis `Hej server` og tryk Enter. Beskeden vises igen, fordi serveren
-sender den tilbage. Klienten bruger programmet `nc`, som følger med macOS.
-På Linux kræver klienten, at netcat er installeret.
+For the full audit, including optimization and sanitizer builds and official
+client configurations:
 
-Stop med **Ctrl+C** i hver terminal. Serveren behandler én klient ad gangen;
-afslut den første klient, før den næste skal betjenes.
+```sh
+python3 tests/run_audit.py --common "/path/to/os-challenge-common"
+```
 
-## Filer
+The audit writes logs and a `summary.json` under `tests/artifacts/`. Add
+`--skip-long` to omit the full milestone and final runs. Use `--no-tcp`
+when TCP is unavailable; that mode does not verify TCP or the official client.
+Sanitizer support depends on the compiler and operating system.
 
-- `src/main.c` starter serveren på port 5003.
-- `src/server.c` åbner forbindelsen, modtager bytes og sender dem tilbage.
-- `src/server.h` deklarerer funktionen, som starter serveren.
-- `run-client.sh` starter tekstklienten.
-- `CMakeLists.txt` er byggeopsætningen til CLion.
-- `Makefile` er byggeopsætningen til terminalen.
+Record the commit, architecture, environment, commands, and actual results
+for each verification run. ARM64 and Linux x86-64 results must be identified
+separately, and a cloud test machine must not be described as the course VM.
 
-De tidligere oprettede `solver`-filer og udleverede filer i `provided/` er gemt
-til senere arbejde. De indgår ikke i echo-serveren.
+## Repository layout
 
-## CLion
+| Path | Purpose |
+| --- | --- |
+| `src/main.c` | Validates the port and starts the server |
+| `src/server.c`, `src/server.h` | TCP handling, workers, queue, scheduling, and responses |
+| `src/solver.c`, `src/solver.h` | Searches candidate intervals |
+| `src/Hash.c`, `src/Hash.h`, `src/lonesha256.h` | SHA-256 wrapper and supplied implementation |
+| `src/Cache.c`, `src/Cache.h` | Thread-safe result cache |
+| `src/messages.h` | Active protocol constants and endian helpers |
+| `provided/` | Original course headers |
+| `tests/` | Python tests, C checks, stream support, and audit runner |
+| `tests/manual/` | Supplied cache test and its stream runner |
+| `tests/artifacts/` | Generated logs and summaries; ignored by Git |
+| `Makefile`, `CMakeLists.txt` | Make and CMake builds |
+| `run-client.sh`, `run-vm.sh` | Local smoke test and course-VM helpers |
+| `.gitlab-ci.yml` | GitLab CI configuration |
 
-Åbn projektmappen som et **CMake project**, og vælg målet **server**, når CMake
-er indlæst. Programmet kræver ingen argumenter. Klienten køres i en terminal.
+## Branches and submission
 
-Serveren lytter på `127.0.0.1:5003`, så klient og server kører på samme computer.
-Dette er en selvstændig kommunikationsøvelse. OS-challenges udleverede klient
-bruger et andet beskedformat og skal ikke bruges til denne echo-test.
+- `main`: default branch containing the selected server implementation.
+- `Fred`: development history for the queue and worker implementation.
+- `seb-kode`: earlier request handling and solver development.
 
-## GitLab
+The final submission refers to an exact commit, so later changes to a branch
+do not change the submitted version. Use `git rev-parse HEAD` to identify a
+checkout's commit.
 
-Projektet er koblet til https://gitlab.gbar.dtu.dk/s255905/os-challenge.
-Del kildefiler, byggeopsætning, scripts og README. `.gitignore` holder
-byggefiler og personlige CLion-indstillinger ude af Git.
-
-For at bruge VM-scriptet skal repositoryet hedde `OS-challenge` lokalt og
-ligge direkte i den udleverede `os-challenge-common`-mappe ved siden af `arm64`.
-VM-opsætningen følger med kursusmaterialet og er ikke en del af dette repository.
+The course's `submission.py final` generates a file named
+`<group-name>-final.csv` with one line containing `group-name,commit-hash`
+and no header. Submit this CSV on DTU Learn and the report as a separate PDF.
+Ensure the registered repository URL points to this repository and that the
+instructors can read it. The report must identify each experiment's lead
+implementer and student number; experiment source and configurations must
+also be retained in the repository.
